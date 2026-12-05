@@ -390,7 +390,11 @@ jobs:
   # it and the rule silently stops requiring anything. The job id stays `ci`.
   ci:
     name: ✅ ci
-    if: always()
+    # Not always(): a run superseded by a newer push or PR edit is cancelled
+    # by `concurrency`, and an always() gate then posted a stale FAILURE for
+    # jobs that never ran (PR #27, 2026-12-05). Skipped, the newer run's
+    # verdict is the only one on the commit. A real failure still runs it.
+    if: ${{ !cancelled() }}
     needs: [lint, python, browser-logic, shell, smoke]
     runs-on: ubuntu-24.04
     timeout-minutes: 5

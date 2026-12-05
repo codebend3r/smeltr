@@ -85,6 +85,21 @@ plog() { printf '%s  %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$PLOG"; }
 dlog() { printf '%s  %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$DRIVER_LOG" 2>/dev/null; plog "$*"; }
 gib() { awk -v b="$1" 'BEGIN{printf "%.2f", b/1073741824}'; }
 q() { python3 -c 'import shlex,sys; print(shlex.quote(sys.argv[1]))' "$1"; }
+# Precomposed (NFC) spelling of a name, as the NAS stores it. The X9 (exFAT)
+# and the SMB mount both list names DECOMPOSED, and the NAS matches bytes, so
+# an accented title (TÁR, 2026-12-04) would never be found or pushed. A name
+# iconv cannot read passes through unchanged.
+nfc() { local o; o=$(printf '%s' "$1" | iconv -f UTF-8-MAC -t UTF-8 2>/dev/null) && printf '%s' "$o" || printf '%s' "$1"; }
+# Delete local X9 files by their NFC spelling; fails if any is still there.
+# The X9's exFAT (fskit) driver stats a name in either spelling but unlinks
+# only the precomposed one, and `rm -f` hides the ENOENT: TÁR's source was
+# "PURGED" every tick for hours and never left (2026-12-05).
+x9_rm() {
+  local f left=0
+  for f in "$@"; do rm -f -- "$(nfc "$f")"; done
+  for f in "$@"; do [ -e "$f" ] && { plog "  could not delete $f"; left=1; }; done
+  return "$left"
+}
 
 # The library roots come from pipeline/core.py, not a sixth hand-synced copy.
 lib_roots() {
@@ -123,7 +138,8 @@ take_lock() {
 # Only the owner releases: a lock re-taken by another pusher is not ours.
 release_lock() { [ "$(cat "$LOCK/pid" 2>/dev/null)" = "$$" ] && rm -rf "$LOCK"; return 0; }
 
-# Every "<root>/<bucket>/<title>" that exists, matched LITERALLY: `find -name`
+# Every "<root>/<bucket>/<title>" that exists, in NFC (the spelling every
+# NAS path below is built from), matched LITERALLY: `find -name`
 # reads [ ] * ? in a title as a glob ("Se7en [Director's Cut] (1995)" matched
 # nothing). ROOTS is set once per tick.
 ROOTS=""
@@ -133,7 +149,7 @@ lib_matches() {
     [ -n "$root" ] || continue
     for b in "$root"/*/; do
       b="${b%/}"; [ -d "$b" ] || continue
-      [ -d "$b/$title" ] && printf '%s\n' "$b/$title"
+      [ -d "$b/$title" ] && printf '%s\n' "$(nfc "$b/$title")"
     done
   done <<< "$ROOTS"
 }
@@ -151,7 +167,7 @@ one_hevc() {
 }
 # A .partial (pull still landing) or .killing (the watcher mid-kill) means
 # the folder is not ours to touch yet.
-in_flux() { find "$1" -maxdepth 1 \( -name '*.partial' -o -name '*.killing' \) 2>/dev/null | grep -q .; }
+in_flux() { grep -q . < <(find "$1" -maxdepth 1 \( -name '*.partial' -o -name '*.killing' \) 2>/dev/null); }
 settled() {
   local age; age=$(( $(date +%s) - $(stat -f%m "$1" 2>/dev/null || echo 0) ))
   [ "$age" -ge "$SETTLE_SECONDS" ]
@@ -215,12 +231,12 @@ purge_sources() {
         fi
       fi
       sz=$(stat -f%z "$src" 2>/dev/null || echo 0)
-      if ! rsz=$(nas_size "$host" "$rdir/$(basename "$src")"); then hold "NAS unreachable: $host"; return 1; fi
+      if ! rsz=$(nas_size "$host" "$rdir/$(nfc "$(basename "$src")")"); then hold "NAS unreachable: $host"; return 1; fi
       if [ "$rsz" != "$sz" ]; then
         plog "  $title: source kept - the NAS original is $rsz bytes, the X9 copy $sz"
         break
       fi
-      rm -f -- "$src" "$dir/._$(basename "$src")"
+      x9_rm "$src" "$dir/._$(basename "$src")" || { plog "  $title: source NOT purged - it is still on the X9"; break; }
       dlog "PURGED SOURCE $title: $(basename "$src") ($(gib "$sz") GiB freed on the X9; the NAS holds the same $sz bytes)"
     done < <(find "$dir" -maxdepth 1 -type f \( -iname '*.mkv' -o -iname '*.mp4' -o -iname '*.m2ts' \) ! -name '._*' ! -name '*2160p HEVC*' 2>/dev/null)
     # An already-pushed folder left holding only junk goes with its source.
@@ -282,7 +298,7 @@ push_one() {
   local title="$1" dir hevc name matches n dest map host rdir lsz rsz hdr ra rs lt f
   dir="$COMPLETE/$title"
   hevc=$(one_hevc "$dir") || return 0
-  name=$(basename "$hevc")
+  name=$(nfc "$(basename "$hevc")")
   matches=$(lib_matches "$title")
   n=$(printf '%s\n' "$matches" | grep -c . || true)
   if [ "$n" -ne 1 ]; then fail_out "$title" "$n library folders match, need exactly one"; return $?; fi
@@ -308,7 +324,7 @@ push_one() {
     # Mockingjay films share one slug.
     printf '%s\n%s\n' "$$" "$title" > "$X9/.pushing-$title"
     dlog "PUSH $title -> $dest ($(gib "$lsz") GiB over ssh, beside the original; nothing on the NAS is removed)"
-    if ! bash "$XFER" push "$hevc" "$dest" 2>&1 | while IFS= read -r l; do dlog "  $l"; done; then
+    if ! bash "$XFER" push "$(nfc "$hevc")" "$dest" 2>&1 | while IFS= read -r l; do dlog "  $l"; done; then
       rm -f "$X9/.pushing-$title"
       dlog "PUSH FAILED $title: transfer aborted - X9 copy kept, retrying next tick"
       return 1
@@ -325,7 +341,7 @@ push_one() {
     hold "NAS unreachable for the header check: $host"; return 1
   fi
   [ "$hdr" = "NOFFMPEG" ] && { hold "ffmpeg is not on the ssh PATH of $host - cannot verify"; return 1; }
-  printf '%s\n' "$hdr" | grep -q 'Duration: [0-9]' || { fail_out "$title" "the NAS cannot read the copy's header"; return $?; }
+  grep -q 'Duration: [0-9]' <<< "$hdr" || { fail_out "$title" "the NAS cannot read the copy's header"; return $?; }
   ra=$(printf '%s\n' "$hdr" | grep -c 'Stream #.*: Audio: '); rs=$(printf '%s\n' "$hdr" | grep -c 'Stream #.*: Subtitle: ')
   lt=$(tracks_of "$hevc")
   [ "$lt" = "$ra $rs" ] || { fail_out "$title" "track parity: X9 ${lt% *}a/${lt#* }s, NAS ${ra}a/${rs}s"; return $?; }
@@ -333,8 +349,8 @@ push_one() {
   # sidecar, and junk (.DS_Store, AppleDouble). A SOURCE still here was kept
   # on purpose by purge_sources (the NAS original differs) and stays; the
   # folder is removed only when that leaves it empty.
-  rm -f -- "$hevc" "$dir/._$name"
-  while IFS= read -r f; do [ -n "$f" ] && rm -f -- "$f"; done \
+  x9_rm "$hevc" "$dir/._$name" || true
+  while IFS= read -r f; do [ -n "$f" ] && { x9_rm "$f" || true; }; done \
     < <(find "$dir" -maxdepth 1 -type f \( -name '._*' -o -name '.DS_Store' \) 2>/dev/null)
   printf '%s: pushed to %s at %s\n' "$title" "$dest" "$(date '+%Y-%m-%d %H:%M:%S')" > "$X9/.pushed-$title"
   if rmdir "$dir" 2>/dev/null; then

@@ -43,6 +43,12 @@ if [ "$host" = crivas@192.168.50.6 ]; then
     hang) exec sleep 60 ;;
   esac
 fi
+# The NAS compares names byte for byte, so a DECOMPOSED accent (what the
+# macOS SMB mount hands the scan) is a different file. The sandbox disk is
+# APFS, which would forgive it, so the fake refuses it the way the NAS does.
+if perl -e 'exit(($ARGV[0] =~ /\xcc[\x80-\xbf]|\xcd[\x80-\xaf]/) ? 0 : 1)' "$cmd"; then
+  echo "stat: cannot stat: No such file or directory" >&2; exit 1
+fi
 exec bash -c 'stat() { [ "$1" = -c%s ] && shift; wc -c < "$1" | tr -d " "; }; '"${cmd//\/volume1\//$NAS/volume1/}"
 FAKESSH
 chmod +x "$TMP/bin/ssh"
@@ -182,5 +188,28 @@ ck "hevc: nothing is pulled"                      "$(grep -c 'staged OK' "$TMP/o
 ck "hevc: every candidate says why"               "$(grep -c 'an HEVC file is already' "$TMP/out.txt")" 3
 ck "hevc: a reachable, finished library is empty" "$([ -e "$X9/.replenish-empty" ] && echo yes || echo no)" yes
 rm -f "$X9/.replenish-empty"
+
+# --- 9. an accented name reaches the NAS precomposed (2026-12-04) ---------
+# The index held TÁR (2022) decomposed, the ssh stat found no such file, and
+# the probe read that as "library moved": skipped silently on every tick.
+python3 - "$X9/.bitrates-4k-combined.json" "$NAS" <<'PY'
+import json, os, sys, unicodedata
+idx, nas = sys.argv[1], sys.argv[2]
+p = "/Volumes/Vhagar/Media/4K Movies/T/TÁR (2022)/TÁR (2022) Remux-2160p.mkv"
+dst = nas + "/volume1/" + unicodedata.normalize("NFC", p)[len("/Volumes/"):]
+os.makedirs(os.path.dirname(dst), exist_ok=True)
+open(dst, "w").write("x" * 1000)
+json.dump({"files": [{"path": unicodedata.normalize("NFD", p),
+                      "overall_bitrate": 80_000_000}]}, open(idx, "w"))
+PY
+rc=$(run)
+ck "accent: the decomposed title is pulled"       "$(grep -c 'staged OK' "$TMP/out.txt")" 1
+ck "accent: never 'nothing left'"                 "$(grep -c 'nothing left' "$TMP/out.txt")" 0
+
+# --- 10. a title gone from the NAS says so, never a silent skip -------------
+rm -rf "$NAS/volume1/Vhagar/Media/4K Movies/T/TÁR (2022)"
+rc=$(run)
+ck "gone: nothing is pulled"                      "$(grep -c 'staged OK' "$TMP/out.txt")" 0
+ck "gone: the skip is named"                      "$(grep -c 'skip TÁR (2022): not found on the NAS' "$TMP/out.txt")" 1
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"; [ "$fail" -eq 0 ]

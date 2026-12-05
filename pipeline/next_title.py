@@ -24,7 +24,7 @@ from pipeline import core
 
 
 def main() -> int:
-    threshold = float(sys.argv[1]) if len(sys.argv) > 1 else core.STOP_MBPS
+    threshold = float(sys.argv[1]) if len(sys.argv) > 1 else core.STOP_MBPS_4K
 
     offline = core.offline_roots()
 

@@ -113,13 +113,27 @@ SKIP = (
 # Operator's call: 70.0 -> 60.0 on 2026-09-15, then 60.0 -> 50.0 on
 # 2026-10-17 once nothing above 60 was left to stage, then 50.0 -> 47.0 on
 # 2026-11-13 once nothing above 50 was left.
-# The number itself lives in `$SMELTR_DIR/.env` as SMELTR_STOP_MBPS (Mb/s),
-# operator's request 2026-11-13; the environment variable of the same name
-# wins over the file. .autopilot.sh asks `smeltr next` with no argument, so
-# this is its value too, and staging/replenish-queue.sh reads the same .env
-# line. DEFAULT_STOP_MBPS applies only when neither says anything (a fresh
-# clone, the test sandboxes) and must match the replenisher's fallback.
-DEFAULT_STOP_MBPS = 47.0
+# The number itself lives in `$SMELTR_DIR/.env` (Mb/s), operator's request
+# 2026-11-13; the environment variable of the same name wins over the file.
+# .autopilot.sh asks `smeltr next` with no argument, so this is its value too,
+# and staging/replenish-queue.sh reads the same .env line.
+#
+# TWO INDEPENDENT THRESHOLDS since 2026-12-04 (operator's request): the 4K one
+# is the old SMELTR_STOP_MBPS renamed SMELTR_STOP_MBPS_4K, and 1080p gets its
+# own SMELTR_STOP_MBPS_1080P. A 1080p remux tops out near 60 Mb/s and most sit
+# at 25-40, so one number cannot serve both. The old name is still read as a
+# fallback for 4K, so a .env on another machine keeps its value instead of
+# silently dropping to the default. Nothing consumes the 1080p threshold yet:
+# no 1080p library root is in LIBRARY_ROOTS.
+# The DEFAULT_* values apply only when nothing is set (a fresh clone, the test
+# sandboxes) and the 4K one must match the replenisher's fallback.
+DEFAULT_STOP_MBPS_4K = 47.0
+DEFAULT_STOP_MBPS_1080P = 30.0
+# Each tier: its default, then the names it answers to, first match wins.
+STOP_MBPS_TIERS = {
+    "4k": (DEFAULT_STOP_MBPS_4K, ("SMELTR_STOP_MBPS_4K", "SMELTR_STOP_MBPS")),
+    "1080p": (DEFAULT_STOP_MBPS_1080P, ("SMELTR_STOP_MBPS_1080P",)),
+}
 
 
 def _env_file_value(name: str) -> "str | None":
@@ -137,19 +151,27 @@ def _env_file_value(name: str) -> "str | None":
     return val
 
 
-def stop_mbps() -> float:
-    """The stop threshold in Mb/s: environment, then .env, then the default.
-    An unparseable value raises rather than being guessed around."""
-    raw = os.environ.get("SMELTR_STOP_MBPS") or _env_file_value("SMELTR_STOP_MBPS")
-    if raw is None or raw == "":
-        return DEFAULT_STOP_MBPS
-    val = float(raw)
-    if not val > 0:
-        raise ValueError(f"SMELTR_STOP_MBPS must be a positive number of Mb/s, got {raw!r}")
-    return val
+def stop_mbps(tier: str = "4k") -> float:
+    """The stop threshold in Mb/s for `tier` ("4k" or "1080p"): for each of
+    its names in order, the environment then .env; else the tier's default.
+    An unparseable value or an unknown tier raises rather than being guessed
+    around."""
+    if tier not in STOP_MBPS_TIERS:
+        raise ValueError(f"unknown tier {tier!r}, expected one of {sorted(STOP_MBPS_TIERS)}")
+    default, names = STOP_MBPS_TIERS[tier]
+    for name in names:
+        raw = os.environ.get(name) or _env_file_value(name)
+        if raw is None or raw == "":
+            continue
+        val = float(raw)
+        if not val > 0:
+            raise ValueError(f"{name} must be a positive number of Mb/s, got {raw!r}")
+        return val
+    return default
 
 
-STOP_MBPS = stop_mbps()
+STOP_MBPS_4K = stop_mbps("4k")
+STOP_MBPS_1080P = stop_mbps("1080p")
 
 # The TARGET BAND, % of source (operator's call, 2026-09-06: 10-70, was 30-80).
 # Three consumers must agree on it: .watch-encode.sh kills a projection that
@@ -253,6 +275,15 @@ DEFAULT_QUALITIES: dict = {"x265_10bit": CRF_DEFAULT, "vt_h265_10bit": 70}
 # a `good` VT encode is recorded `--kept` and left beside its source.
 DEFAULT_ENCODER = "vt_h265_10bit"
 DEFAULT_QUALITY = DEFAULT_QUALITIES[DEFAULT_ENCODER]
+# 1080p gets its OWN VideoToolbox start (operator's request, 2026-12-05), so
+# the 4K CQ 70 above never moves for it. CQ 70 on 1080p samples left even the
+# highest-bitrate title (Fight Club, 63 Mb/s video) at 23.5 Mb/s, above the
+# 8-20 Mb/s where 1080p HEVC stops visibly gaining, and blew four grainy
+# titles past their source. SMELTR_VT_CQ_1080P in .env (or the environment)
+# sets it; it must be a VT menu value. x265 has no 1080p split: its CRF is
+# already resolution-relative. Nothing asks for the 1080p tier until a 1080p
+# library root exists.
+DEFAULT_VT_CQ_1080P = 65
 # Ledger rows written before the `encoder` field existed are x265 -- the ONLY
 # encoder that existed then. This is what a missing field means, and it must
 # never follow DEFAULT_ENCODER: the day the default moved to VideoToolbox,
@@ -467,8 +498,28 @@ def save_encoder_overrides(mapping: dict) -> None:
     os.replace(tmp, ENCODER_OVERRIDES)
 
 
-def encoder_for(title: str) -> tuple:
-    """(encoder, quality) for a title: its override, else the x265 default.
+def default_quality(encoder: str, tier: str = "4k") -> int:
+    """The quality a title with no override starts at on `encoder` for
+    `tier`. Only VideoToolbox at 1080p differs from DEFAULT_QUALITIES; its
+    value comes from SMELTR_VT_CQ_1080P (environment, then .env) and an
+    off-menu value raises rather than reaching HandBrake as -q."""
+    if tier not in STOP_MBPS_TIERS:
+        raise ValueError(f"unknown tier {tier!r}, expected one of {sorted(STOP_MBPS_TIERS)}")
+    if not (encoder == "vt_h265_10bit" and tier == "1080p"):
+        return DEFAULT_QUALITIES[encoder]
+    name = "SMELTR_VT_CQ_1080P"
+    raw = os.environ.get(name) or _env_file_value(name)
+    if not raw:
+        return DEFAULT_VT_CQ_1080P
+    menu = ENCODER_CHOICES[encoder]
+    if not raw.isdigit() or int(raw) not in menu:
+        raise ValueError(f"{name} must be one of {list(menu)}, got {raw!r}")
+    return int(raw)
+
+
+def encoder_for(title: str, tier: str = "4k") -> tuple:
+    """(encoder, quality) for a title: its override, else the default
+    encoder at default_quality() for `tier`.
 
     Case-insensitive on the folder name, matching how skip/priority match.
     Any failure -- missing file, corrupt file, invalid entry -- answers the
@@ -479,7 +530,7 @@ def encoder_for(title: str) -> tuple:
     for t, v in ov.items():
         if t.lower() == want:
             return v["encoder"], v["quality"]
-    return DEFAULT_ENCODER, DEFAULT_QUALITY
+    return DEFAULT_ENCODER, default_quality(DEFAULT_ENCODER, tier)
 
 # ---------------------------------------------------------------- log parsing
 
@@ -1278,7 +1329,7 @@ _queue_cache: dict = {"at": 0.0, "key": None, "rows": []}
 
 
 def queue(
-    min_mbps: float = STOP_MBPS,
+    min_mbps: float = STOP_MBPS_4K,
     live: Optional[list] = None,
     hist: Optional[list] = None,
 ) -> list[dict]:
@@ -1424,7 +1475,7 @@ def queue(
 
 
 def queue_cached(
-    min_mbps: float = STOP_MBPS,
+    min_mbps: float = STOP_MBPS_4K,
     live: Optional[list] = None,
     hist: Optional[list] = None,
 ) -> list[dict]:
@@ -1651,7 +1702,12 @@ def summary(
     # error is checked FIRST so a title that is both lands in one bucket only.
     q_errored = [r for r in q if r.get("error")]
     q_skipped = [r for r in q if r.get("skipped") and not r.get("error")]
-    q_active = [r for r in q if not (r.get("error") or r.get("skipped"))]
+    # A DONE row (encoded, recorded kept, its `.done-` marker beside the
+    # source) is finished work: both views set it aside, so it is out of
+    # every queue total and out of the goal too. Counting it showed "1 still
+    # queued" over an empty queue table (American Hustle, 2026-12-05).
+    q_done = [r for r in q if r.get("done") and not (r.get("error") or r.get("skipped"))]
+    q_active = [r for r in q if not (r.get("error") or r.get("skipped") or r.get("done"))]
     queue_bytes = sum(r["bytes"] or 0 for r in q_active)
     # Count RUNNING PROCESSES, not queue rows. A title whose library file is
     # unreachable drops out of the queue, and counting rows then reported
@@ -1693,6 +1749,7 @@ def summary(
         "queue_skipped_bytes": skipped_bytes,
         "queue_errored": len(q_errored),
         "queue_errored_bytes": errored_bytes,
+        "queue_done": len(q_done),
         "queue_encoding": encoding,
         "queue_bytes": queue_bytes,
         "queue_reclaimable_bytes": reclaimable,
@@ -1734,7 +1791,8 @@ def summary(
         "low_space": low,
         "x9_free_bytes": free,
         "low_space_floor_bytes": LOW_SPACE_FLOOR_BYTES,
-        "stop_mbps": STOP_MBPS,
+        "stop_mbps_4k": STOP_MBPS_4K,
+        "stop_mbps_1080p": STOP_MBPS_1080P,
         "band_lo": BAND_LO,
         "band_hi": BAND_HI,
         "x9_online": os.path.isdir(X9),

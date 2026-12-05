@@ -798,6 +798,7 @@ def build_state() -> dict:
             "page_rev": PAGE_REV,
             "encoder_default": core.DEFAULT_ENCODER,
             "quality_default": core.DEFAULT_QUALITY,
+            "quality_default_1080p": _quality_default_1080p(),
             # The staging drive's capacity, for the live card's free-space
             # meter (operator 2026-09-11). Stat'd here, not in core: the
             # meter is presentation, and the pipeline decides on free bytes
@@ -1153,6 +1154,14 @@ stage_mod.bind(
     drop_cache=_drop_state_cache,
 )
 
+
+def _quality_default_1080p():
+    """The 1080p start quality, or None when SMELTR_VT_CQ_1080P is invalid:
+    a bad .env line must not take the whole state payload down with it."""
+    try:
+        return core.default_quality(core.DEFAULT_ENCODER, "1080p")
+    except ValueError:
+        return None
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "Smeltr"

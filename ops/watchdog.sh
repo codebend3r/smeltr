@@ -209,7 +209,7 @@ fi
 since_up=$(awk '/=== autopilot up/{buf=""} {buf=buf $0 "\n"} END{printf "%s", buf}' \
            "$LOG" 2>/dev/null)
 
-if printf '%s' "$since_up" | grep -q 'HALTED:'; then
+if grep -q 'HALTED:' <<< "$since_up"; then
   reason=$(printf '%s' "$since_up" | grep 'HALTED:' | tail -1 | sed 's/.*HALTED: //')
   if [ ! -f "$FLAG" ]; then
     wlog "halted, NOT restarting: $reason"
@@ -232,7 +232,7 @@ verdicts=$( { find "$X9/queue" -mindepth 2 -maxdepth 2 -type f -name '*2160p HEV
                     find "$d" -mindepth 1 -maxdepth 1 -type f -name '*2160p HEVC*.mkv' ! -name '._*' 2>/dev/null
                   done
             } | triage_outputs)
-if printf '%s\n' "$verdicts" | grep -q '^unknown$'; then
+if grep -q '^unknown$' <<< "$verdicts"; then
   wlog "NOT restarting: an output could not be judged - the drive may be sick"
   notify "Autopilot is down and an encode cannot be judged - needs you."
   exit 0

@@ -215,15 +215,29 @@ fi
 echo "need $NEED more (fill to $FILL, ceiling $MAX)"
 
 # Rebuild candidate list fresh each run so newly-synced movies are excluded correctly.
-# The stop threshold: SMELTR_STOP_MBPS (Mb/s) from the environment, else the
-# repo's .env, else 47 -- the same order and fallback as core.stop_mbps().
-STOP_MBPS="${SMELTR_STOP_MBPS:-}"
-if [ -z "$STOP_MBPS" ] && [ -f "$SMELTR_HOME/.env" ]; then
-  STOP_MBPS=$(sed -n "s/^[[:space:]]*SMELTR_STOP_MBPS[[:space:]]*=[[:space:]]*['\"]\{0,1\}\([0-9.]*\).*/\1/p" "$SMELTR_HOME/.env" | tail -1 || true)
-fi
+# The 4K stop threshold: SMELTR_STOP_MBPS_4K (Mb/s), then the old name
+# SMELTR_STOP_MBPS, each from the environment then the repo's .env, else 47 --
+# the same order and fallback as core.stop_mbps("4k"). This library is 4K;
+# SMELTR_STOP_MBPS_1080P is a separate threshold this script never reads.
+env_mbps() {
+  local v="${!1:-}"
+  if [ -z "$v" ] && [ -f "$SMELTR_HOME/.env" ]; then
+    v=$(sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*['\"]\{0,1\}\([0-9.]*\).*/\1/p" "$SMELTR_HOME/.env" | tail -1 || true)
+  fi
+  printf '%s' "$v"
+}
+STOP_MBPS=$(env_mbps SMELTR_STOP_MBPS_4K)
+[ -n "$STOP_MBPS" ] || STOP_MBPS=$(env_mbps SMELTR_STOP_MBPS)
 STOP_MBPS="${STOP_MBPS:-47}"
 python3 - "$JSON" "$X9" "$OV" "$STOP_MBPS" <<'PYEOF' > "$CANDS"
-import json, os, sys
+import json, os, sys, unicodedata
+# Every name is compared and shipped in NFC (2026-12-04). The scan reads the
+# library through the macOS SMB mount, which hands back DECOMPOSED names
+# ("A" + combining accent), while the NAS stores them PRECOMPOSED. The ssh
+# stat then found no such file, the probe read that as "library moved", and
+# TÁR (2022) was skipped silently on every tick, never logged once.
+def nfc(s):
+    return unicodedata.normalize('NFC', s)
 jsonp, x9 = sys.argv[1], sys.argv[2]
 ovp = sys.argv[3] if len(sys.argv) > 3 else ''
 stop_mbps = float(sys.argv[4])
@@ -233,7 +247,7 @@ d = json.load(open(jsonp))
 onx9 = set()
 for parent in (os.path.join(x9, 'queue'), os.path.join(x9, 'complete'), x9):
     try:
-        onx9.update(n.lower() for n in os.listdir(parent) if not n.startswith('.'))
+        onx9.update(nfc(n).lower() for n in os.listdir(parent) if not n.startswith('.'))
     except OSError:
         pass
 
@@ -250,7 +264,7 @@ try:
     ov = json.load(open(ovp)) if ovp and os.path.exists(ovp) else {}
 except Exception:
     ov = {}
-user_skip = {s.lower() for s in ov.get('skip', []) if isinstance(s, str)}
+user_skip = {nfc(s).lower() for s in ov.get('skip', []) if isinstance(s, str)}
 # Every title the ledger has recorded, by folder name. ledger.jsonl sits
 # beside queue_overrides.json; unreadable reads as "nothing recorded", which
 # only ever risks a redundant pull, never a missed one.
@@ -263,16 +277,16 @@ try:
             except Exception:
                 continue
             if isinstance(t, str):
-                recorded.add(t.lower())
+                recorded.add(nfc(t).lower())
 except Exception:
     pass
-rank = {s.lower(): i for i, s in enumerate(ov.get('priority', []))
+rank = {nfc(s).lower(): i for i, s in enumerate(ov.get('priority', []))
         if isinstance(s, str)}
 
 MIN_BPS = stop_mbps * 1000 * 1000
 picks = []
 for f in d['files']:
-    p = f['path']
+    p = nfc(f['path'])
     base = os.path.basename(p)
     folder = os.path.basename(os.path.dirname(p))
     if any(s in p.lower() for s in SKIP):  # user skip list
@@ -303,7 +317,7 @@ for f in d['files']:
     # is the one way to re-stage a recorded title without editing the ledger.
     if folder.lower() in recorded and folder.lower() not in rank:
         continue
-    # Below the stop threshold is never encoded (mirrors core.STOP_MBPS --
+    # Below the stop threshold is never encoded (mirrors core.STOP_MBPS_4K --
     # the fifth hand-synced copy of that number). With every bitrate 0 on
     # 2026-09-07 this loop pulled five titles alphabetically; a threshold
     # here means a broken index pulls NOTHING rather than the wrong things.
@@ -381,7 +395,9 @@ while IFS=$'\t' read -r br folder path; do
     UNREACHABLE="$UNREACHABLE $RHOST"
     continue
   fi
-  [ "$rc" -eq 0 ] || continue                   # library moved on since the scan
+  # Library moved on since the scan. Said out loud: a silent skip here hid
+  # TÁR (2022) for weeks behind a spelling mismatch (2026-12-04).
+  [ "$rc" -eq 0 ] || { echo "  skip $folder: not found on the NAS ($(tail -1 "$SSHERR"))"; continue; }
   # No pipes on $out: under pipefail a long listing SIGPIPEs `sed | grep -q`.
   sz=${out%%$'\n'*}
   case "$sz" in ''|*[!0-9]*) continue ;; esac

@@ -218,7 +218,11 @@ jobs:
   # A single check for the whole workflow, same shape as ci.yml's `✅ ci`.
   pr:
     name: ✅ pr
-    if: always()
+    # Not always(): a run superseded by a newer push or PR edit is cancelled
+    # by `concurrency`, and an always() gate then posted a stale FAILURE for
+    # jobs that never ran (PR #27, 2026-12-05). Skipped, the newer run's
+    # verdict is the only one on the commit. A real failure still runs it.
+    if: ${{ !cancelled() }}
     needs: [title, body, commits, blast-radius]
     runs-on: ubuntu-24.04
     timeout-minutes: 5

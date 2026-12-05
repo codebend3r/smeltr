@@ -26,6 +26,9 @@ cat > "$TMP/bin/fakessh" <<FAKE
 while [ "\${1:-}" = "-o" ]; do shift 2; done
 shift   # host
 cmd="\$*"; cmd="\${cmd//\\/volume1\\//$NAS/}"
+# The NAS matches names byte for byte; the sandbox disk (APFS) would forgive a
+# DECOMPOSED accent, so any combining mark is sent somewhere that is not there.
+cmd=\$(perl -pe 's/\xcc[\x80-\xbf]|\xcd[\x80-\xaf]/__NFD__/g' <<< "\$cmd")
 cmd="\${cmd//stat -c%s/stat -f%z}"   # GNU stat on the NAS, BSD stat here
 if [ -f "$TMP/lie" ] && [[ "\$cmd" == stat* ]]; then   # lie about a file that EXISTS
   out=\$(bash -c "\$cmd"); [ "\$out" != 0 ] && echo 1 || echo 0; exit 0
@@ -38,6 +41,8 @@ export FAKE_NAS="$NAS"
 cat > "$X9/.ssh-xfer.sh" <<'FAKE'
 #!/bin/bash
 [ "${2:-}" = "--sleep" ] && { sleep 4; exit 0; }
+# Like the NAS: a decomposed folder name is a folder that does not exist.
+perl -e 'exit(($ARGV[0] =~ /\xcc[\x80-\xbf]|\xcd[\x80-\xaf]/) ? 0 : 1)' "$3$(basename "$2")" && { echo "No such file or directory"; exit 1; }
 rdir="${3/#$SMELTR_VOLUMES/$FAKE_NAS}"; mkdir -p "$rdir"; cp "$2" "$rdir/$(basename "$2")" && echo "ssh push OK"
 FAKE
 chmod +x "$X9/.ssh-xfer.sh"
@@ -113,6 +118,14 @@ ck "...and keeps the source"                          "$([ -e "$X9/complete/Shor
 title "Cut [Director's] (2012)" 1 C
 bash "$P" --tick
 ck "brackets in a title still find the library folder" "$([ -f "$NAS/Vhagar/Media/4K Movies/C/Cut [Director's] (2012)/Cut [Director's] (2012) 2160p HEVC.mkv" ] && echo pushed || echo no)" pushed
+
+# --- an accented title pushes precomposed (2026-12-04) ---------------------
+# exFAT and the SMB mount list it DECOMPOSED; the NAS holds it precomposed.
+title "$(printf 'Ame\xcc\x81lie (2001)')" 1 A
+bash "$P" --tick
+ck "accent: the source is purged against the NAS"      "$(grep -c 'PURGED SOURCE Am' "$LOG")" 1
+ck "accent: the encode is pushed"                      "$(grep -c 'PUSHED Am' "$LOG")" 1
+ck "accent: no push failure"                           "$(grep -c 'PUSH FAILED Am' "$LOG")" 0
 
 # --- a failure marker that cannot be written HOLDS the tick instead of spinning
 mkdir -p "$X9/complete/Nowhere (2013)"; mkenc "$X9/complete/Nowhere (2013)/Nowhere (2013) 2160p HEVC.mkv" 1
