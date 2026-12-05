@@ -25,6 +25,7 @@ import os
 import pathlib
 import sys
 import tempfile
+import unicodedata
 import unittest
 from unittest import mock
 
@@ -339,6 +340,21 @@ class HoldsRatherThanDrops(Fixture):
             )
         self.assertTrue(held, "an unmounted NAS is 'not yet', not 'never'")
         self.assertIn("unreachable", err)
+
+    def test_a_decomposed_index_name_matches_and_is_sent_precomposed(self):
+        """TÁR (2022): the SMB scan stores NFD, the NAS matches NFC bytes."""
+        nfd = unicodedata.normalize("NFD", "/nowhere/TÁR (2022)/TÁR (2022).mkv")
+        title = unicodedata.normalize("NFC", "TÁR (2022)")
+        with mock.patch.object(core, "load_index", return_value=[{"path": nfd}]):
+            r, src, size, err, held = stage._stage_candidate(title, [row(title)])
+        self.assertNotIn("not in the bitrate index", err or "")
+        self.assertIn("unreachable", err, "matched, then held on the missing file")
+        with mock.patch.object(core, "load_index", return_value=[{"path": nfd}]), \
+             mock.patch.object(stage.os.path, "isfile", return_value=True), \
+             mock.patch.object(stage.os.path, "getsize", return_value=GIB):
+            r, src, size, err, held = stage._stage_candidate(title, [row(title)])
+        self.assertIsNone(err)
+        self.assertEqual(src, unicodedata.normalize("NFC", nfd))
 
 
 class DropsExactlyOne(Fixture):

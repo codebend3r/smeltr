@@ -38,7 +38,7 @@ STAGE="$X9/queue"
 COMPLETE="$X9/complete"
 SMELTR="$HOME/Developer/git/smeltr/smeltr"
 LOG="$X9/.autopilot.log"
-# The stop threshold is SMELTR_STOP_MBPS in the repo's .env (Mb/s), read by
+# The stop threshold is SMELTR_STOP_MBPS_4K in the repo's .env (Mb/s), read by
 # core on every `smeltr next` -- so an edit there lands on the next pass,
 # no driver restart. stop_mbps() is only for the log line.
 stop_mbps() { "$SMELTR" stop-mbps 2>/dev/null || echo '?'; }

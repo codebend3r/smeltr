@@ -175,7 +175,7 @@ def diagnose() -> tuple:
     active = [r for r in rows if not (r.get("error") or r.get("skipped"))]
     if not active:
         return STOPPED, (
-            f"Nothing is left above the {core.STOP_MBPS:.0f} Mb/s stop threshold. "
+            f"Nothing is left above the {core.STOP_MBPS_4K:.0f} Mb/s 4K stop threshold. "
             "The job may genuinely be finished — but confirm the library is fully "
             "mounted before believing it."
         )

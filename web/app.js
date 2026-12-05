@@ -385,10 +385,11 @@
         String(s.queue_waiting),
         gib(s.queue_bytes) +
           " of originals above " +
-          s.stop_mbps +
+          s.stop_mbps_4k +
           " Mb/s" +
           (s.queue_encoding ? " · incl. " + s.queue_encoding + " encoding" : "") +
-          asideNote("excludes"),
+          asideNote("excludes") +
+          (s.queue_done ? " · " + s.queue_done + " done, set aside" : ""),
         "cool",
       );
       add(
@@ -3238,7 +3239,7 @@
     xp.classList.toggle("on", s.transfers_paused === true);
     document.getElementById("gen").textContent = "updated " + clock12(s.summary.generated_at);
     document.getElementById("stopnote").textContent =
-      "pausing below " + s.summary.stop_mbps + " Mb/s";
+      "pausing below " + s.summary.stop_mbps_4k + " Mb/s (4K)";
   }
 
   /* The selected tab lives in the URL (?tab=queue|ledger|errors|events) and

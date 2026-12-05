@@ -147,9 +147,10 @@ def section_stats(s) -> str:
         (
             "Still queued",
             (
-                f"{s['queue_waiting']} waiting above {s['stop_mbps']:.0f} Mb/s"
+                f"{s['queue_waiting']} waiting above {s['stop_mbps_4k']:.0f} Mb/s"
                 f" + {s['queue_encoding']} encoding   ({gib(s['queue_bytes'])} of"
                 f" originals{', incl. the encoding' if s['queue_encoding'] else ''})"
+                f"{f'; {n} done, set aside' if (n := s.get('queue_done')) else ''}"
             )
             if complete
             else f"unknown — library not fully mounted ({s['queue_waiting']} readable)",
@@ -641,7 +642,7 @@ def main() -> int:
     q_live, aside = split_set_aside(q)
     if want_queue:
         sub = (
-            f"{s['queue_waiting']} waiting above {s['stop_mbps']:.0f} Mb/s"
+            f"{s['queue_waiting']} waiting above {s['stop_mbps_4k']:.0f} Mb/s"
             f" · {gib(s['queue_bytes'])} of originals"
         )
         if not s.get("library_complete", True):

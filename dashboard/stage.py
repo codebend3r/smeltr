@@ -15,6 +15,7 @@ import signal
 import subprocess
 import threading
 import time
+import unicodedata
 
 from pipeline import core
 from dashboard import pushes
@@ -159,12 +160,16 @@ def _stage_candidate(title: str, rows: list):
         )
     if row.get("staged"):
         return None, None, None, "it is already on the staging drive", False
+    # Both sides precomposed (NFC): the index is scanned over the SMB mount,
+    # which hands back DECOMPOSED names, while the NAS that .ssh-xfer.sh pulls
+    # from matches bytes exactly. TÁR (2022) failed both ways (2026-12-04).
+    want = unicodedata.normalize("NFC", row["title"]).lower()
     srcs = set()
     for rec in core.load_index():
-        p = rec.get("path", "")
+        p = unicodedata.normalize("NFC", rec.get("path", ""))
         if not p or "2160p hevc" in os.path.basename(p).lower():
             continue
-        if os.path.basename(os.path.dirname(p)).lower() == row["title"].lower():
+        if os.path.basename(os.path.dirname(p)).lower() == want:
             srcs.add(p)
     if not srcs:
         return None, None, None, "its file is not in the bitrate index", False
