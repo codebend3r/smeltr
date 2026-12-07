@@ -114,6 +114,7 @@ remote_for() {
   case "$p" in
     "$VOLUMES"/Vhagar/*)    echo "crivas@192.168.50.6|/volume1/Vhagar/${p#"$VOLUMES"/Vhagar/}" ;;
     "$VOLUMES"/Vermithor/*) echo "crivas@192.168.50.3|/volume1/Vermithor/${p#"$VOLUMES"/Vermithor/}" ;;
+    "$VOLUMES"/Meleys/*)    echo "crivas@192.168.50.2|/volume1/Meleys/${p#"$VOLUMES"/Meleys/}" ;;
     *) echo "UNMAPPED|$p" ;;
   esac
 }
@@ -161,7 +162,7 @@ nas_size() { $SSH -o BatchMode=yes -o ConnectTimeout=15 "$1" "stat -c%s $(q "$2"
 # The one finished encode in a folder, or nothing (two is a state record.py
 # refuses; zero is a folder someone moved here by hand).
 one_hevc() {
-  local n; n=$(find "$1" -maxdepth 1 -type f -name '*2160p HEVC*.mkv' ! -name '._*' 2>/dev/null)
+  local n; n=$(find "$1" -maxdepth 1 -type f -name '*[12][01][68]0p HEVC*.mkv' ! -name '._*' 2>/dev/null)
   [ "$(printf '%s\n' "$n" | grep -c .)" -eq 1 ] || return 1
   printf '%s\n' "$n"
 }
@@ -238,7 +239,7 @@ purge_sources() {
       fi
       x9_rm "$src" "$dir/._$(basename "$src")" || { plog "  $title: source NOT purged - it is still on the X9"; break; }
       dlog "PURGED SOURCE $title: $(basename "$src") ($(gib "$sz") GiB freed on the X9; the NAS holds the same $sz bytes)"
-    done < <(find "$dir" -maxdepth 1 -type f \( -iname '*.mkv' -o -iname '*.mp4' -o -iname '*.m2ts' \) ! -name '._*' ! -name '*2160p HEVC*' 2>/dev/null)
+    done < <(find "$dir" -maxdepth 1 -type f \( -iname '*.mkv' -o -iname '*.mp4' -o -iname '*.m2ts' \) ! -name '._*' ! -name '*[12][01][68]0p HEVC*' 2>/dev/null)
     # An already-pushed folder left holding only junk goes with its source.
     if [ -z "$hevc" ]; then
       find "$dir" -maxdepth 1 -type f \( -name '._*' -o -name '.DS_Store' \) -delete 2>/dev/null

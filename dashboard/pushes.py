@@ -103,7 +103,7 @@ def pending() -> list:
             f
             for f in files
             if f.lower().endswith(".mkv")
-            and "2160p hevc" in f.lower()
+            and core.is_output(f)
             and not f.startswith("._")
         ]
         if len(hevc) != 1:

@@ -1898,6 +1898,16 @@ tr.xrow .minibar {
   color: var(--hot-soft);
   border-color: var(--hot-bd);
 }
+/* Resolution of the re-encoded source, History tab. Two hues no NAS pill
+   on the same row uses by default (Vhagar is cool, Vermithor good). */
+.mark.res-4k {
+  color: var(--hot-soft);
+  border-color: var(--hot-bd);
+}
+.mark.res-1080p {
+  color: var(--warn);
+  border-color: var(--warn-bd);
+}
 .mark + .mark {
   margin-left: 6px;
 }

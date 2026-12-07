@@ -26,6 +26,20 @@
   function qLabel(enc) {
     return enc && enc.indexOf("vt") === 0 ? "VT CQ" : "CRF";
   }
+  /* What an untouched row starts at: its own tier's default (q_default, set
+   on 1080p rows), else the global one, else `fallback`. */
+  function autoQuality(r, s, fallback) {
+    if (r.q_default != null) return r.q_default;
+    return s && s.quality_default != null ? s.quality_default : fallback;
+  }
+  /* The encoder and quality a row will start on, encoder BY NAME in every
+   case: an encoder override names itself, a hand-picked CRF means x265, and
+   an untouched row starts on the pipeline default. */
+  function plannedStart(r, s) {
+    if (r.enc) return { enc: r.enc, q: r.enc_q };
+    if (r.crf_set) return { enc: "x265_10bit", q: r.crf };
+    return { enc: (s && s.encoder_default) || "x265_10bit", q: autoQuality(r, s, r.crf) };
+  }
   /* Live encode progress at HandBrake's own precision -- two decimals. The log
    never carries a third digit, so printing one was always a trailing zero. */
   function pctLive(v) {
@@ -989,19 +1003,8 @@
       nchip.title = "The driver's next pick. It starts on the driver's next pass.";
       top.appendChild(nchip);
     }
-    var enc = nextRow.enc
-      ? nextRow.enc
-      : nextRow.crf_set
-        ? "x265_10bit"
-        : defs.encoder_default || "x265_10bit";
-    var q = nextRow.enc
-      ? nextRow.enc_q
-      : nextRow.crf_set
-        ? nextRow.crf
-        : defs.quality_default != null
-          ? defs.quality_default
-          : nextRow.crf;
-    if (q != null) top.appendChild(el("span", "chip", qLabel(enc) + " " + q));
+    var next = plannedStart(nextRow, defs);
+    if (next.q != null) top.appendChild(el("span", "chip", qLabel(next.enc) + " " + next.q));
     top.appendChild(el("span", "chip", "decoder errors not yet reported"));
     top.appendChild(el("span", "chip", "UNKNOWN"));
     /* The circle rides the head, exactly as the running card's does. It used
@@ -1501,7 +1504,7 @@
      x265 rung crf_default carries -- that number is real (smeltr crf still
      answers it) but the driver only consults it for x265 titles. */
     var encDef = (s && s.encoder_default) || "x265_10bit";
-    var qDef = s && s.quality_default != null ? s.quality_default : def;
+    var qDef = autoQuality(r, s, def);
     var defTxt = qLabel(encDef) + " " + qDef;
     var menus = (s && s.encoder_choices) || { x265_10bit: choices };
     var set = !!(r.crf_set || r.enc);
@@ -1616,26 +1619,15 @@
        CRF means x265, and an encoder override names itself -- posting
        {crf: 14, encoder: null} would have the server pick VT and read 14
        as a CQ. */
-      var startEnc = r.enc
-        ? r.enc
-        : r.crf_set
-          ? "x265_10bit"
-          : (s && s.encoder_default) || "x265_10bit";
-      var startQ = r.enc
-        ? r.enc_q
-        : r.crf_set
-          ? r.crf
-          : s && s.quality_default != null
-            ? s.quality_default
-            : r.crf;
-      var startLbl = qLabel(startEnc) + " " + startQ;
+      var start = plannedStart(r, s);
+      var startLbl = qLabel(start.enc) + " " + start.q;
       go.title = "Start encoding this title now at " + startLbl;
       go.addEventListener("click", function () {
         arm(go, acts, "start at " + startLbl + "?", function () {
           api("/api/encode/start", {
             title: r.title,
-            crf: startQ,
-            encoder: startEnc,
+            crf: start.q,
+            encoder: start.enc,
           });
         });
       });
@@ -2197,6 +2189,7 @@
         [
           { label: "#", n: true },
           { label: "Title", cls: "title-cell" },
+          { label: "Res", tier: "s" },
           { label: "Original", n: true, tier: "s" },
           { label: "Output", n: true, tier: "s" },
           { label: "Saved", n: true },
@@ -2213,6 +2206,21 @@
           var tr = el("tr");
           tr.appendChild(el("td", "n muted", String(ordered.length - i)));
           tr.appendChild(el("td", "title-cell", r.title));
+          /* Resolution of the source that was re-encoded. Its own column and
+           its own pill: "Quality" beside it is the encoder setting, and a
+           1080p row at CQ 65 is not comparable to a 4K row at CQ 70. */
+          var resTd = el("td");
+          var res4k = r.tier !== "1080p";
+          var resPill = el(
+            "span",
+            "mark " + (res4k ? "res-4k" : "res-1080p"),
+            res4k ? "4K" : "1080p",
+          );
+          resPill.title = res4k
+            ? "Re-encoded from a 4K (2160p) source"
+            : "Re-encoded from a 1080p source";
+          resTd.appendChild(resPill);
+          tr.appendChild(resTd);
           var ap = r.exact === false ? "~" : "";
           tr.appendChild(el("td", "n", r.source_bytes ? ap + gib(r.source_bytes) : "—"));
           tr.appendChild(el("td", "n", r.output_bytes ? ap + gib(r.output_bytes) : "—"));
@@ -2270,13 +2278,22 @@
             var pk = pushes && pushes[r.title.toLowerCase()];
             if (pk && pk.state === "pushed") {
               nasTd.appendChild(nasMark(pk.nas || "?"));
-              if (pk.bucket && pk.nas && pk.nas !== "?")
-                destTd.appendChild(el("span", "mark bucket " + nasClass(pk.nas), pk.bucket));
-              var pd = el("span", "muted", " beside its original");
-              pd.title =
+              var pushedTip =
                 (pk.note || "Pushed back to " + pk.dest) +
                 " — the NAS original was NOT deleted; the X9 copy was removed after the NAS copy verified.";
-              destTd.appendChild(pd);
+              /* The same root + bucket pill pair as a row with a recorded
+               dest ("4K Movies" "T"), so every landed row reads alike. The
+               sentence it replaces lives on in the tooltip. */
+              if (r.source_path && pk.nas && pk.nas !== "?") {
+                destTd = srcDirTd(r.source_path.replace(/\/[^/]*$/, ""), r.title, pk.nas);
+                destTd.title = pushedTip;
+              } else {
+                if (pk.bucket && pk.nas && pk.nas !== "?")
+                  destTd.appendChild(el("span", "mark bucket " + nasClass(pk.nas), pk.bucket));
+                var pd = el("span", "muted", " beside its original");
+                pd.title = pushedTip;
+                destTd.appendChild(pd);
+              }
             } else if (pk && pk.state === "pushing") {
               nasTd.appendChild(el("span", "mark done", "kept"));
               var pm = el("span", "muted", "moving to the NAS now");

@@ -189,7 +189,7 @@ def _handbrake_detail(pid: int, encodes: list) -> str:
         if enc["pid"] != pid:
             continue
         title = os.path.splitext(os.path.basename(enc["output_name"]))[0]
-        title = re.sub(r"\s*2160p HEVC\s*$", "", title)
+        title = re.sub(r"\s*(?:2160|1080)p HEVC\s*$", "", title)
         encoder = enc.get("encoder") or core.DEFAULT_ENCODER
         quality = enc.get("crf")
         if quality is None:

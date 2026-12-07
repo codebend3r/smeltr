@@ -128,9 +128,17 @@ while IFS= read -r root; do
   [ -d "$root" ] || die "library root not mounted: $root"
   # Readability, not existence. This is the Full Disk Access trap: the mount
   # point stats fine and the contents come back empty. Depth 3 is letter/title/file.
-  n=$(find "$root" -maxdepth 3 -type f \( -name '*.mkv' -o -name '*.mp4' \) 2>/dev/null | head -1 | wc -l | tr -d ' ')
-  [ "${n:-0}" -ge 1 ] || die "library root is mounted but reads as EMPTY: $root
+  # Two different facts read as "no movies here". A root this process cannot
+  # see lists NOTHING at all, and that still aborts. A root that lists entries
+  # but holds no movie (Vermithor "4K Movies" since 2026-11, when its titles
+  # moved to Vhagar: one PDF left) is readable and simply empty; it aborted
+  # every nightly scan for three weeks and the index went stale. The row-count
+  # floors below still catch a root that vanishes mid-scan.
+  any=$(find "$root" -mindepth 1 -maxdepth 1 ! -name '.*' ! -name '@eaDir' -print -quit 2>/dev/null)
+  [ -n "$any" ] || die "library root is mounted but reads as EMPTY: $root
   Refusing to rebuild the index from a root this process cannot see."
+  n=$(find "$root" -maxdepth 3 -type f \( -name '*.mkv' -o -name '*.mp4' \) 2>/dev/null | head -1 | wc -l | tr -d ' ')
+  [ "${n:-0}" -ge 1 ] || slog "note: $root is readable but holds no movies; nothing to index there"
 done <<< "$roots"
 
 before=$(rows_in "$INDEX")

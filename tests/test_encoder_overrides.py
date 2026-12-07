@@ -13,6 +13,7 @@ import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 from pipeline import core
 
@@ -23,6 +24,13 @@ class OverrideFile(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         core.ENCODER_OVERRIDES = os.path.join(
             self._tmp.name, "encoder_overrides.json")
+        # encoder_for() looks an unlisted title's tier up on the staging
+        # drive and in the index. Neither may be the live one: a title the
+        # real library holds only in 1080p would answer the 1080p default.
+        for name, value in (("X9", self._tmp.name), ("load_index", lambda: [])):
+            patcher = mock.patch.object(core, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def tearDown(self):
         core.ENCODER_OVERRIDES = self._orig

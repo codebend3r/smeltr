@@ -4,7 +4,7 @@ Operating rules for this repo.
 
 ## What Smeltr is
 
-- Local dashboard and ledger for a long-running 4K HEVC re-encode job: UHD remuxes are re-encoded with HandBrakeCLI, verified, and moved back to the NAS with every audio and subtitle track kept.
+- Local dashboard and ledger for a long-running HEVC re-encode job: UHD and 1080p remuxes are re-encoded with HandBrakeCLI, verified, and moved back to the NAS with every audio and subtitle track kept.
 - Python 3 stdlib plus vanilla JS. No runtime dependencies, no build step, no CDN. TypeScript is a checker only, never a compiler.
 - bun is the only JS runtime, package manager, and task runner. No node, no npm. Every operator command is a `bun run` script wrapping the `./smeltr` launcher.
 - The decision-path subcommands (`next`, `verdict`, `record`, `crf`, `encoder`) are deliberately not bun scripts. They are the driver's interface, and a stray `record` would double-count a ledger row.
@@ -52,6 +52,15 @@ Operating rules for this repo.
 - The driver never halts any more. Every human-needed condition writes an `.error-<title>` marker, shows a red row, and the loop moves on.
 - Verdict floor is an absolute 15.0 percent on the normalised ratio, bracketed above Flight and below Croods. Verdicts compare only against same-encoder history.
 
+## Tiers: 4K and 1080p
+
+- Two tiers since 2026-12-06. `core.LIBRARY_ROOT_TIERS` maps each library root to its tier; the 1080p root is `/Volumes/Meleys/Media/Movies` (ssh `crivas@192.168.50.2`).
+- `core.tier_of()` reads the resolution from the source file name first, then the root. Each tier has its own stop threshold (`SMELTR_STOP_MBPS_4K`, `SMELTR_STOP_MBPS_1080P`) and its own VT start (`SMELTR_VT_CQ_1080P`).
+- A 4K output is `<folder> 2160p HEVC.mkv`, a 1080p one `<folder> 1080p HEVC.mkv`. Python asks `core.is_output()`; shell uses the glob `*[12][01][68]0p HEVC*`.
+- `smeltr encoder <folder>` answers three tokens: encoder, quality, and the output tag the driver names the file with.
+- A 1080p-root title whose folder name also exists under another root is never queued. Staging folders, markers, and the driver's library lookup are keyed on the folder name alone.
+- The root list lives in `core.py`, `staging/autopilot.sh`, `staging/replenish-queue.sh`, and the X9-only `.scan-bitrates.sh`. The host map lives in `staging/replenish-queue.sh`, `ops/push-complete.sh`, and the X9-only `.ssh-xfer.sh`.
+
 ## Batch policy, layout, and space
 
 - The `no-delete` flag means nothing syncs and nothing deletes. Good verdicts are recorded kept and left beside their source. This is the current mode.
@@ -78,6 +87,7 @@ Operating rules for this repo.
 
 ## Non-negotiables
 
+- Every re-encode runs through the pipeline: `queue/`, the driver, the pusher, the ledger. Never a side script beside it. If the pipeline cannot do what is asked, extend the pipeline first.
 - Never use SMB to move data or take stats against the NAS. Always SSH. Mounted shares are for reading the library's shape only.
 - Never drop an audio or subtitle track. Never invent a missing number. An unmounted NAS must never look like a finished job. A transfer that is not moving is stalled, never a progress bar.
 - Keep the three CSP nonces, never `innerHTML` server data, colours are tokens in both themes, every clock is 12-hour, and restart the server after any UI or core edit.

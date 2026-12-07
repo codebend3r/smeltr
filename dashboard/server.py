@@ -440,7 +440,7 @@ def _transfers() -> list:
                 n
                 for n in os.listdir(stage)
                 if n.endswith(".mkv")
-                and "2160p hevc" in n.lower()
+                and core.is_output(n)
                 and not n.startswith("._")
             ]
         except OSError:
@@ -651,7 +651,7 @@ def _src_dirs() -> dict:
     dirs: dict = {}
     for rec in core.load_index():
         path = rec.get("path", "")
-        if not path or "2160p hevc" in os.path.basename(path).lower():
+        if not path or core.is_output(path):
             continue
         d = os.path.dirname(path)
         key = os.path.basename(d).lower()
@@ -732,11 +732,16 @@ def build_state() -> dict:
         # actually start at CQ 60.
         enc_ov = {t.lower(): v
                   for t, v in core.load_encoder_overrides()["map"].items()}
+        q_1080p = _quality_default_1080p()
         for r in q:
             v = enc_ov.get(r["title"].lower())
             if v is not None:
                 r["enc"] = v["encoder"]
                 r["enc_q"] = v["quality"]
+            # What an untouched row starts at. 1080p has its own default, so
+            # the page cannot read one global number for every row.
+            if r.get("tier") == "1080p" and q_1080p is not None:
+                r["q_default"] = q_1080p
         # Snapshot the note under the lock: a torn read could pair a failure
         # message with the previous note's "ok" kind.
         with _state_lock:
@@ -798,7 +803,7 @@ def build_state() -> dict:
             "page_rev": PAGE_REV,
             "encoder_default": core.DEFAULT_ENCODER,
             "quality_default": core.DEFAULT_QUALITY,
-            "quality_default_1080p": _quality_default_1080p(),
+            "quality_default_1080p": q_1080p,
             # The staging drive's capacity, for the live card's free-space
             # meter (operator 2026-09-11). Stat'd here, not in core: the
             # meter is presentation, and the pipeline decides on free bytes
@@ -963,7 +968,7 @@ def _staging_files(title: str):
         return None, None, None
     src = out = None
     for n in names:
-        if "2160p HEVC" in n and n.endswith(".mkv"):
+        if core.is_output(n) and n.endswith(".mkv"):
             out = out or os.path.join(d, n)
         elif src is None and n.endswith(core.SOURCE_EXTS):
             src = os.path.join(d, n)
@@ -1598,7 +1603,7 @@ class Handler(BaseHTTPRequestHandler):
             crf = (
                 core.planned_crf(title)
                 if encoder == "x265_10bit"
-                else core.DEFAULT_QUALITIES[encoder]
+                else core.default_quality(encoder, core.tier_of_title(title))
             )
         # ints only: 16.0 == 16 would pass a bare membership test and reach
         # HandBrake as a float on a scale where the neighbouring rung means
@@ -1657,14 +1662,19 @@ class Handler(BaseHTTPRequestHandler):
             folder, src, out = _staging_files(row["title"])
             if out is not None:
                 return (
-                    "this title already has a 2160p HEVC output — delete "
+                    "this title already has an HEVC output — delete "
                     "it first, or let the driver record and sync it"
                 )
             if not src:
                 return "no source file in the staging folder"
             slug = probe.slug_of(row["title"])
             log = os.path.join(core.X9, ".hb-%s.log" % slug)
-            dest = os.path.join(folder, "%s 2160p HEVC.mkv" % row["title"])
+            # Named by tier, as the driver names it: "<title> 1080p HEVC.mkv"
+            # for a 1080p source.
+            dest = os.path.join(
+                folder,
+                core.output_name(row["title"], row.get("tier") or core.tier_of(src)),
+            )
             # Mirrors .autopilot.sh start_encode(): x265 carries its speed
             # preset, VideoToolbox must NOT (its presets are quality-based,
             # so "medium" there would change the quality, not the pace).
@@ -1886,7 +1896,7 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 files = []
             if any(
-                "2160p HEVC" in f and f.endswith(".mkv") and not f.startswith("._")
+                core.is_output(f) and f.endswith(".mkv") and not f.startswith("._")
                 for f in files
             ):
                 return (
