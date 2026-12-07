@@ -129,7 +129,7 @@ triage_outputs() {
       echo fresh; continue
     fi
     src=$(find "$dir" -maxdepth 1 -type f -name '*.mkv' \
-            ! -name '*2160p HEVC*' ! -name '._*' -print -quit 2>/dev/null)
+            ! -name '*[12][01][68]0p HEVC*' ! -name '._*' -print -quit 2>/dev/null)
     d_src=""
     [ -n "$src" ] && d_src=$(probe_duration "$src")
     if [ -z "${d_src:-}" ]; then
@@ -225,11 +225,11 @@ fi
 # Movie folders live in $X9/queue since 2026-09-07; a folder still at the
 # root is the old layout and is swept too. complete/ holds FINISHED encodes
 # and is never triaged: nothing there is a corpse, whatever its duration.
-verdicts=$( { find "$X9/queue" -mindepth 2 -maxdepth 2 -type f -name '*2160p HEVC*.mkv' \
+verdicts=$( { find "$X9/queue" -mindepth 2 -maxdepth 2 -type f -name '*[12][01][68]0p HEVC*.mkv' \
                 ! -name '._*' 2>/dev/null
               find "$X9" -mindepth 1 -maxdepth 1 -type d ! -name '.*' ! -name queue ! -name complete 2>/dev/null \
                 | while IFS= read -r d; do
-                    find "$d" -mindepth 1 -maxdepth 1 -type f -name '*2160p HEVC*.mkv' ! -name '._*' 2>/dev/null
+                    find "$d" -mindepth 1 -maxdepth 1 -type f -name '*[12][01][68]0p HEVC*.mkv' ! -name '._*' 2>/dev/null
                   done
             } | triage_outputs)
 if grep -q '^unknown$' <<< "$verdicts"; then

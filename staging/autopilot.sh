@@ -223,7 +223,7 @@ finished_folder() {
     # Q70 never ran, the marker made the title unpickable, and every other
     # staged folder was already errored, so the loop had nothing left to pick.
     # Same `find ... ! -name '._*'` as every other output lookup in this file.
-    [ -n "$(find "$d" -maxdepth 1 -name '*2160p HEVC*.mkv' ! -name '._*' 2>/dev/null | head -1)" ] || continue
+    [ -n "$(find "$d" -maxdepth 1 -name '*[12][01][68]0p HEVC*.mkv' ! -name '._*' 2>/dev/null | head -1)" ] || continue
     # An ERROR-state title keeps its finished output beside the source for a
     # human to look at; re-judging it every 30 s pass would just re-fail it.
     [ -e "$X9/.error-$b" ] && continue
@@ -254,7 +254,7 @@ ENCODE_MARGIN_KB=10485760
 drop_partial() {
   local dir; dir=$(folder_dir "$1")
   find "$dir" -maxdepth 1 \
-       \( -name '*2160p HEVC*.mkv' -o -name '*2160p HEVC*.mkv.killing' \) \
+       \( -name '*[12][01][68]0p HEVC*.mkv' -o -name '*[12][01][68]0p HEVC*.mkv.killing' \) \
        -exec rm -f {} + 2>/dev/null
 }
 
@@ -382,7 +382,7 @@ sync_async() {
   local folder="$1" srcpath="$2" dest="$3" slug
   slug=$(slug_of "$folder")
   (
-    out=$(find "$(folder_dir "$folder")" -maxdepth 1 -name '*2160p HEVC*.mkv' ! -name '._*' | head -1)
+    out=$(find "$(folder_dir "$folder")" -maxdepth 1 -name '*[12][01][68]0p HEVC*.mkv' ! -name '._*' | head -1)
     # record.py refuses an output touched in the last 120s -- a still-growing
     # file would write a permanently wrong size into the ledger. Wait it out
     # here rather than blocking the loop.
@@ -452,7 +452,8 @@ next_reason() { tr '\n' ' ' 2>/dev/null <"$NEXT_REASON"; }
 # library_roots_online must never disagree about what "the library" is.
 # (Still one of the four hand-synced copies CLAUDE.md documents.)
 LIB_ROOTS=("/Volumes/Vhagar/Media/4K Movies" "/Volumes/Vermithor/Media/4K Movies" \
-           "/Volumes/Vermithor/Media/4K Family Movies")
+           "/Volumes/Vermithor/Media/4K Family Movies" \
+           "/Volumes/Meleys/Media/Movies")
 
 # Can this process actually SEE the library right now? An empty find is two
 # very different facts -- "the title is not there" and "the NAS is not there"
@@ -491,19 +492,21 @@ library_path_of() {
   n=$(printf '%s\n' "$matches" | grep -c . || true)
   [ "$n" -eq 1 ] || return 0
   find "$(printf '%s\n' "$matches" | head -1)" -maxdepth 1 "${SRC_FIND[@]}" \
-       ! -name '._*' ! -name '*2160p HEVC*' | head -1
+       ! -name '._*' ! -name '*[12][01][68]0p HEVC*' | head -1
 }
 
 start_encode() {
-  local title="$1" q="${2:-}" slug src out enc defq
+  local title="$1" q="${2:-}" slug src out enc defq tag
   slug=$(slug_of "$title")
   local dir; dir=$(folder_dir "$title")
-  src=$(find "$dir" -maxdepth 1 "${SRC_FIND[@]}" ! -name '._*' ! -name '*2160p HEVC*' | head -1)
+  src=$(find "$dir" -maxdepth 1 "${SRC_FIND[@]}" ! -name '._*' ! -name '*[12][01][68]0p HEVC*' | head -1)
   [ -z "$src" ] && { error_out "$title" "no source file"; return 1; }
   # Named after the FOLDER, not the source file. An earlier version derived it
   # from the source basename with a sed strip and was overwritten on the very
   # next line -- a dead store that read like it was doing the naming.
-  out="$dir/${title} 2160p HEVC.mkv"
+  # The resolution tag ("2160p" or "1080p") arrives with the encoder below;
+  # $out is set there. Every glob in this script that looks for an output
+  # matches either tag: '*[12][01][68]0p HEVC*'.
 
   # Anything left over from a previous attempt at this title: the partial
   # itself, and the `.killing` rename .watch-encode.sh makes before it kills
@@ -522,8 +525,12 @@ start_encode() {
   # 2026-09-06, operator's call; was x265 CRF 14). core.DEFAULT_ENCODER /
   # DEFAULT_QUALITY are the source of truth; this literal only answers when
   # the checkout itself is broken.
-  read -r enc defq <<<"$("$SMELTR" encoder "$title" 2>/dev/null || echo "vt_h265_10bit 70")"
+  read -r enc defq tag <<<"$("$SMELTR" encoder "$title" 2>/dev/null || echo "vt_h265_10bit 70 2160p")"
   [ -z "$enc" ] && enc=vt_h265_10bit
+  # A 1080p source is named "<title> 1080p HEVC.mkv". Anything but the two
+  # known tags answers 2160p, the name every reader has always matched.
+  case "$tag" in 2160p|1080p) ;; *) tag=2160p ;; esac
+  out="$dir/${title} ${tag} HEVC.mkv"
   # A ladder rung is only meaningful on the ENCODER whose violation produced
   # it: CRF 18 handed to VideoToolbox is CQ 18, near the bottom of the
   # reversed scale -- a valid file with full track parity that only the size
@@ -751,7 +758,7 @@ while true; do
         # original when it resolves, else the staged source itself (a
         # hand-added title has no library folder).
         keysrc="$srcpath"
-        [ -z "$keysrc" ] && keysrc=$(find "$(folder_dir "$done_folder")" -maxdepth 1 "${SRC_FIND[@]}" ! -name '._*' ! -name '*2160p HEVC*' | head -1)
+        [ -z "$keysrc" ] && keysrc=$(find "$(folder_dir "$done_folder")" -maxdepth 1 "${SRC_FIND[@]}" ! -name '._*' ! -name '*[12][01][68]0p HEVC*' | head -1)
         # The marker goes on ONLY once the row is in the ledger. `record`
         # refuses an output modified <120 s ago, and this block runs within
         # seconds of HandBrake exiting -- so the first attempt usually loses.

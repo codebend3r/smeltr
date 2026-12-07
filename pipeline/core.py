@@ -67,11 +67,91 @@ def stage_dir() -> str:
 def complete_dir() -> str:
     """$X9/complete. See stage_dir()."""
     return os.path.join(X9, COMPLETE_DIRNAME)
-LIBRARY_ROOTS = [
-    "/Volumes/Vhagar/Media/4K Movies",
-    "/Volumes/Vermithor/Media/4K Movies",
-    "/Volumes/Vermithor/Media/4K Family Movies",
-]
+# Each library root and the tier its titles belong to by default. The 1080p
+# root joined on 2026-12-06 (operator's rule: every re-encode runs through
+# the pipeline; a one-off 1080p batch had been run beside it and was
+# invisible to the dashboard and the ledger). staging/autopilot.sh,
+# staging/replenish-queue.sh and the X9's .scan-bitrates.sh carry their own
+# copies of this list and must move with it.
+LIBRARY_ROOT_TIERS = {
+    "/Volumes/Vhagar/Media/4K Movies": "4k",
+    "/Volumes/Vermithor/Media/4K Movies": "4k",
+    "/Volumes/Vermithor/Media/4K Family Movies": "4k",
+    "/Volumes/Meleys/Media/Movies": "1080p",
+}
+LIBRARY_ROOTS = list(LIBRARY_ROOT_TIERS)
+
+# What a finished encode is called: "<folder> 2160p HEVC.mkv" for a 4K title,
+# "<folder> 1080p HEVC.mkv" for a 1080p one. Every reader that asks "is this
+# file an output?" goes through is_output(); the shell scripts spell the same
+# test as the glob '*[12][01][68]0p HEVC*'.
+OUTPUT_TAGS = {"4k": "2160p", "1080p": "1080p"}
+_OUTPUT_RE = re.compile(r"(?:2160|1080)p HEVC", re.IGNORECASE)
+_RES_RE = re.compile(r"(2160|1080)p", re.IGNORECASE)
+
+
+def is_output(name: str) -> bool:
+    """True when a file name carries the finished-encode marker of either
+    tier. Says nothing about the extension; callers that need a settled
+    encode also test for .mkv."""
+    return bool(_OUTPUT_RE.search(os.path.basename(name)))
+
+
+def tier_of(path: str) -> str:
+    """The tier ("4k" or "1080p") of a source file. The resolution in the
+    file name wins ("Remux-2160p", "WEBDL-1080p"), so a 4K file filed under
+    the 1080p root is still encoded and named as 4K; a name that carries
+    neither falls back to its library root's tier, then to 4K."""
+    m = _RES_RE.search(os.path.basename(path))
+    if m:
+        return "4k" if m.group(1) == "2160" else "1080p"
+    for root, tier in LIBRARY_ROOT_TIERS.items():
+        if path.startswith(root.rstrip("/") + os.sep):
+            return tier
+    return "4k"
+
+
+def tier_of_geometry(geom: "str | None") -> "str | None":
+    """Tier from a "WxH" source geometry, or None when it will not parse.
+    Anything wider than 1920 is 4K."""
+    try:
+        w = int(str(geom).lower().split("x")[0])
+    except (ValueError, AttributeError, IndexError):
+        return None
+    return "4k" if w > 1920 else "1080p"
+
+
+def tier_of_title(folder: str) -> str:
+    """Tier of a staged or indexed title, for the driver: the staged source
+    file's name first (it is what will be encoded), then the title's index
+    row, then 4K. Never raises: a wrong answer here costs a default quality,
+    an exception would cost the encode."""
+    try:
+        for f in sorted(os.listdir(folder_dir(folder))):
+            if f.startswith("._") or is_output(f) or f.endswith(".partial"):
+                continue
+            if f.endswith(SOURCE_EXTS):
+                if _RES_RE.search(f):
+                    return tier_of(f)
+                break
+    except OSError:
+        pass
+    want = folder.lower()
+    try:
+        for rec in load_index():
+            path = rec.get("path", "")
+            if os.path.basename(os.path.dirname(path)).lower() == want and not is_output(path):
+                return tier_of(path)
+    except Exception:
+        pass
+    return "4k"
+
+
+def output_name(folder: str, tier: str = "4k") -> str:
+    """File name of the finished encode for `folder` at `tier`."""
+    return f"{folder} {OUTPUT_TAGS[tier]} HEVC.mkv"
+
+
 INDEX_NAME = ".bitrates-4k-combined.json"
 
 # The container extensions a SOURCE may arrive in. `.scan-bitrates.sh` has
@@ -123,8 +203,8 @@ SKIP = (
 # own SMELTR_STOP_MBPS_1080P. A 1080p remux tops out near 60 Mb/s and most sit
 # at 25-40, so one number cannot serve both. The old name is still read as a
 # fallback for 4K, so a .env on another machine keeps its value instead of
-# silently dropping to the default. Nothing consumes the 1080p threshold yet:
-# no 1080p library root is in LIBRARY_ROOTS.
+# silently dropping to the default. queue() applies each row's own tier
+# threshold (see tier_of()).
 # The DEFAULT_* values apply only when nothing is set (a fresh clone, the test
 # sandboxes) and the 4K one must match the replenisher's fallback.
 DEFAULT_STOP_MBPS_4K = 47.0
@@ -281,8 +361,8 @@ DEFAULT_QUALITY = DEFAULT_QUALITIES[DEFAULT_ENCODER]
 # 8-20 Mb/s where 1080p HEVC stops visibly gaining, and blew four grainy
 # titles past their source. SMELTR_VT_CQ_1080P in .env (or the environment)
 # sets it; it must be a VT menu value. x265 has no 1080p split: its CRF is
-# already resolution-relative. Nothing asks for the 1080p tier until a 1080p
-# library root exists.
+# already resolution-relative. `smeltr encoder` resolves the tier itself
+# through tier_of_title().
 DEFAULT_VT_CQ_1080P = 65
 # Ledger rows written before the `encoder` field existed are x265 -- the ONLY
 # encoder that existed then. This is what a missing field means, and it must
@@ -517,9 +597,10 @@ def default_quality(encoder: str, tier: str = "4k") -> int:
     return int(raw)
 
 
-def encoder_for(title: str, tier: str = "4k") -> tuple:
+def encoder_for(title: str, tier: "str | None" = None) -> tuple:
     """(encoder, quality) for a title: its override, else the default
-    encoder at default_quality() for `tier`.
+    encoder at default_quality() for `tier`. With no tier given the title's
+    own is looked up (tier_of_title).
 
     Case-insensitive on the folder name, matching how skip/priority match.
     Any failure -- missing file, corrupt file, invalid entry -- answers the
@@ -530,6 +611,8 @@ def encoder_for(title: str, tier: str = "4k") -> tuple:
     for t, v in ov.items():
         if t.lower() == want:
             return v["encoder"], v["quality"]
+    if tier is None:
+        tier = tier_of_title(title)
     return DEFAULT_ENCODER, default_quality(DEFAULT_ENCODER, tier)
 
 # ---------------------------------------------------------------- log parsing
@@ -1086,7 +1169,7 @@ def live_encodes() -> list[dict]:
             encoder=enc,
         )
 
-        title = re.sub(r"\s+(Remux-)?2160p.*$", "", src_name).strip()
+        title = re.sub(r"\s+(\w+-)?(2160|1080)p.*$", "", src_name).strip()
         result.append(
             {
                 "title": title,
@@ -1163,7 +1246,7 @@ def staged_detail() -> list[dict]:
             files = [f for f in os.listdir(d) if not f.startswith("._")]
         except OSError:
             continue
-        outs = [f for f in files if "2160p HEVC" in f and f.endswith(".mkv")]
+        outs = [f for f in files if is_output(f) and f.endswith(".mkv")]
         srcs = [
             f
             for f in files
@@ -1292,7 +1375,7 @@ def folder_dir(title: str) -> str:
 # that starts next. An OUTPUT folder has already had its turn and is waiting
 # on judge/record/sync, so it sorts below the row it would otherwise displace.
 STAGE_READY = 0  # a source file and no output -- this is what pick_next starts
-STAGE_OUTPUT = 1  # a *2160p HEVC*.mkv exists: encoding now, or awaiting sync
+STAGE_OUTPUT = 1  # a *2160p HEVC*.mkv (or *1080p HEVC*.mkv) exists: encoding now, or awaiting sync
 STAGE_ARRIVING = 2  # only a .partial: a replenish or stage pull still landing
 STAGE_NOSOURCE = 3  # a visible folder with neither. See SOURCE_EXTS.
 
@@ -1310,7 +1393,7 @@ def staged_state(folder: str) -> Optional[int]:
         files = [f for f in os.listdir(folder_dir(folder)) if not f.startswith("._")]
     except OSError:
         return None
-    if any("2160p HEVC" in f and f.endswith(".mkv") for f in files):
+    if any(is_output(f) and f.endswith(".mkv") for f in files):
         return STAGE_OUTPUT
     if any(f.endswith(SOURCE_EXTS) and not f.endswith(".partial") for f in files):
         return STAGE_READY
@@ -1335,6 +1418,10 @@ def queue(
 ) -> list[dict]:
     """Everything still above the stop threshold, highest bitrate first.
 
+    `min_mbps` is the 4K threshold. A 1080p row is held to STOP_MBPS_1080P
+    instead: the two tiers stop independently, and one number cannot serve
+    both.
+
     `live` and `hist` are injectable so one snapshot can compute them once;
     building a payload used to re-run ps(1) and re-read every log several times.
     """
@@ -1351,19 +1438,24 @@ def queue(
     done_paths = {r["source_path"] for r in hist if r.get("source_path")}
 
     offline = offline_roots()
+    index = load_index()
+    shadowed = shadowed_folders(index)
     rows = []
-    for rec in load_index():
+    for rec in index:
         path = rec.get("path", "")
         low = path.lower()
         base = os.path.basename(path)
         if any(s in low for s in SKIP):
             continue
-        if "2160p hevc" in base.lower():
+        if is_output(base):
             continue
+        tier = tier_of(path)
         mbps = (rec.get("overall_bitrate") or 0) / 1e6
-        if mbps < min_mbps:
+        if mbps < (min_mbps if tier == "4k" else STOP_MBPS_1080P):
             continue
         folder = os.path.basename(os.path.dirname(path))
+        if (folder.lower(), _root_of(path)) in shadowed:
+            continue
         if path in done_paths:
             continue
         # Legacy rows carry no source_path, so fall back to the title match --
@@ -1397,6 +1489,7 @@ def queue(
                 "staged": staged_here,
                 "encoding": folder.lower() in encoding,
                 "location": _library_of(path),
+                "tier": tier,
             }
         )
     ov = load_overrides()
@@ -1580,6 +1673,35 @@ def volume_name(path: str) -> str:
     return parts[0] if parts else "?"
 
 
+def _root_of(path: str) -> "str | None":
+    for root in LIBRARY_ROOTS:
+        if path.startswith(root.rstrip("/") + os.sep):
+            return root
+    return None
+
+
+def shadowed_folders(index: list) -> set:
+    """(folder name lowercased, root) pairs the pipeline must not queue: a
+    title in the 1080p root whose folder name also exists under another
+    root. The staging folder, every marker and the driver's library lookup
+    are keyed on the folder name alone, so two libraries holding the same
+    name cannot both be staged; the 4K copy keeps the name.
+    staging/replenish-queue.sh applies the same rule."""
+    homes: dict = {}
+    for rec in index:
+        path = rec.get("path", "")
+        root = _root_of(path)
+        if root:
+            homes.setdefault(os.path.basename(os.path.dirname(path)).lower(), set()).add(root)
+    return {
+        (name, root)
+        for name, roots in homes.items()
+        if len(roots) > 1
+        for root in roots
+        if LIBRARY_ROOT_TIERS.get(root) == "1080p"
+    }
+
+
 def _library_of(path: str) -> str:
     for root in LIBRARY_ROOTS:
         if path.startswith(root.rstrip("/") + os.sep):
@@ -1657,6 +1779,11 @@ def ledger() -> list[dict]:
         sb, ob = r.get("source_bytes"), r.get("output_bytes")
         r["saved_bytes"] = (sb - ob) if (sb and ob) else None
         r["saved_pct"] = round((1 - ob / sb) * 100, 1) if (sb and ob) else None
+        # Derived, never stored: the measured source geometry first, then the
+        # source file's name and library root.
+        r["tier"] = tier_of_geometry(r.get("source_geometry")) or tier_of(
+            r.get("source_path") or ""
+        )
     return rows
 
 

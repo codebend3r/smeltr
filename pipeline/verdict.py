@@ -41,7 +41,7 @@ def main() -> int:
         return 4
 
     files = [f for f in os.listdir(d) if not f.startswith("._")]
-    outs = [f for f in files if "2160p HEVC" in f and f.endswith(".mkv")]
+    outs = [f for f in files if core.is_output(f) and f.endswith(".mkv")]
     srcs = [
         f
         for f in files

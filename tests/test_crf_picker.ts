@@ -105,6 +105,8 @@ const code = [
   "var drag=null;",
   fn("arm").replace(/^function arm/, "function arm"),
   fn("qLabel"),
+  fn("autoQuality"),
+  fn("plannedStart"),
   fn("crfPicker"),
   fn("rowActions"),
   "return {crfPicker,rowActions,open:function(){return crfOpen;}};",

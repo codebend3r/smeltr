@@ -22,6 +22,11 @@ class Quality1080p(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         core.SMELTR_DIR = self._tmp.name
         core.ENCODER_OVERRIDES = os.path.join(self._tmp.name, "encoder_overrides.json")
+        # The tier lookup must not reach the live staging drive or index.
+        for name, value in (("X9", self._tmp.name), ("load_index", lambda: [])):
+            patcher = mock.patch.object(core, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self._env = mock.patch.dict(os.environ, {}, clear=False)
         self._env.start()
         os.environ.pop(KEY, None)

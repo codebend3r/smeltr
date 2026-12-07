@@ -217,8 +217,9 @@ echo "need $NEED more (fill to $FILL, ceiling $MAX)"
 # Rebuild candidate list fresh each run so newly-synced movies are excluded correctly.
 # The 4K stop threshold: SMELTR_STOP_MBPS_4K (Mb/s), then the old name
 # SMELTR_STOP_MBPS, each from the environment then the repo's .env, else 47 --
-# the same order and fallback as core.stop_mbps("4k"). This library is 4K;
-# SMELTR_STOP_MBPS_1080P is a separate threshold this script never reads.
+# the same order and fallback as core.stop_mbps("4k"). A 1080p title is held
+# to SMELTR_STOP_MBPS_1080P instead (else 30, core.DEFAULT_STOP_MBPS_1080P):
+# the two tiers stop independently.
 env_mbps() {
   local v="${!1:-}"
   if [ -z "$v" ] && [ -f "$SMELTR_HOME/.env" ]; then
@@ -229,8 +230,10 @@ env_mbps() {
 STOP_MBPS=$(env_mbps SMELTR_STOP_MBPS_4K)
 [ -n "$STOP_MBPS" ] || STOP_MBPS=$(env_mbps SMELTR_STOP_MBPS)
 STOP_MBPS="${STOP_MBPS:-47}"
-python3 - "$JSON" "$X9" "$OV" "$STOP_MBPS" <<'PYEOF' > "$CANDS"
-import json, os, sys, unicodedata
+STOP_MBPS_1080P=$(env_mbps SMELTR_STOP_MBPS_1080P)
+STOP_MBPS_1080P="${STOP_MBPS_1080P:-30}"
+python3 - "$JSON" "$X9" "$OV" "$STOP_MBPS" "$STOP_MBPS_1080P" <<'PYEOF' > "$CANDS"
+import json, os, re, sys, unicodedata
 # Every name is compared and shipped in NFC (2026-12-04). The scan reads the
 # library through the macOS SMB mount, which hands back DECOMPOSED names
 # ("A" + combining accent), while the NAS stores them PRECOMPOSED. The ssh
@@ -241,6 +244,28 @@ def nfc(s):
 jsonp, x9 = sys.argv[1], sys.argv[2]
 ovp = sys.argv[3] if len(sys.argv) > 3 else ''
 stop_mbps = float(sys.argv[4])
+stop_mbps_1080p = float(sys.argv[5])
+
+# Mirrors pipeline/core.py: LIBRARY_ROOT_TIERS, is_output(), tier_of() and
+# shadowed_folders(). This script cannot import core; keep them identical.
+ROOT_TIERS = {
+    '/Volumes/Vhagar/Media/4K Movies': '4k',
+    '/Volumes/Vermithor/Media/4K Movies': '4k',
+    '/Volumes/Vermithor/Media/4K Family Movies': '4k',
+    '/Volumes/Meleys/Media/Movies': '1080p',
+}
+OUTPUT_RE = re.compile(r'(?:2160|1080)p HEVC', re.I)
+RES_RE = re.compile(r'(2160|1080)p', re.I)
+def root_of(p):
+    for r in ROOT_TIERS:
+        if p.startswith(r + '/'):
+            return r
+    return None
+def tier_of(p):
+    m = RES_RE.search(os.path.basename(p))
+    if m:
+        return '4k' if m.group(1) == '2160' else '1080p'
+    return ROOT_TIERS.get(root_of(p), '4k')
 d = json.load(open(jsonp))
 # Already on the drive: queue/ (waiting), complete/ (finished, kept), or a
 # legacy folder at the root. Any of the three means never pull it again.
@@ -283,7 +308,15 @@ except Exception:
 rank = {nfc(s).lower(): i for i, s in enumerate(ov.get('priority', []))
         if isinstance(s, str)}
 
-MIN_BPS = stop_mbps * 1000 * 1000
+MIN_BPS = {'4k': stop_mbps * 1000 * 1000, '1080p': stop_mbps_1080p * 1000 * 1000}
+homes = {}
+for f in d['files']:
+    hp = nfc(f['path'])
+    hr = root_of(hp)
+    if hr:
+        homes.setdefault(os.path.basename(os.path.dirname(hp)).lower(), set()).add(hr)
+shadowed = {(n, r) for n, rs in homes.items() if len(rs) > 1
+            for r in rs if ROOT_TIERS[r] == '1080p'}
 picks = []
 for f in d['files']:
     p = nfc(f['path'])
@@ -293,7 +326,12 @@ for f in d['files']:
         continue
     if folder.lower() in user_skip:       # dashboard skip list
         continue
-    if '2160p hevc' in base.lower():      # already re-encoded
+    if OUTPUT_RE.search(base):            # already re-encoded
+        continue
+    # A 1080p-root title whose folder name also exists under another root is
+    # never staged: the staging folder, the markers and the driver's library
+    # lookup are keyed on the folder name alone.
+    if (folder.lower(), root_of(p)) in shadowed:
         continue
     if folder.lower() in onx9:            # already staged
         continue
@@ -317,11 +355,11 @@ for f in d['files']:
     # is the one way to re-stage a recorded title without editing the ledger.
     if folder.lower() in recorded and folder.lower() not in rank:
         continue
-    # Below the stop threshold is never encoded (mirrors core.STOP_MBPS_4K --
-    # the fifth hand-synced copy of that number). With every bitrate 0 on
+    # Below its tier's stop threshold a title is never encoded (mirrors
+    # core.STOP_MBPS_4K / STOP_MBPS_1080P). With every bitrate 0 on
     # 2026-09-07 this loop pulled five titles alphabetically; a threshold
     # here means a broken index pulls NOTHING rather than the wrong things.
-    if (f.get('overall_bitrate') or 0) < MIN_BPS:
+    if (f.get('overall_bitrate') or 0) < MIN_BPS[tier_of(p)]:
         continue
     picks.append((p, folder, f.get('overall_bitrate') or 0))
 picks.sort(key=lambda t: (rank.get(t[1].lower(), len(rank)), -t[2]))
@@ -355,6 +393,7 @@ remote_for() {
   case "$1" in
     /Volumes/Vhagar/*)    RHOST=crivas@192.168.50.6; share=Vhagar ;;
     /Volumes/Vermithor/*) RHOST=crivas@192.168.50.3; share=Vermithor ;;
+    /Volumes/Meleys/*)    RHOST=crivas@192.168.50.2; share=Meleys ;;
     *) return 1 ;;
   esac
   rest=${1#/Volumes/"$share"/}

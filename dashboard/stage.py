@@ -167,7 +167,7 @@ def _stage_candidate(title: str, rows: list):
     srcs = set()
     for rec in core.load_index():
         p = unicodedata.normalize("NFC", rec.get("path", ""))
-        if not p or "2160p hevc" in os.path.basename(p).lower():
+        if not p or core.is_output(p):
             continue
         if os.path.basename(os.path.dirname(p)).lower() == want:
             srcs.add(p)
